@@ -272,64 +272,199 @@ let send_rpc_message url id params =
       raise
         (Json.DecodeError "JSON-RPC response contains neither result nor error")
 
-let task_of_json json =
-  let fields =
-    match json with
-    | `Assoc x ->
-        x
-    | _ ->
-        raise (Json.DecodeError "task is not an object")
-  in
-  let id =
-    match List.assoc_opt "id" fields with
-    | Some (`String x) ->
-        x
-    | Some _ ->
-        raise (Json.DecodeError "id is not a string")
-    | None ->
-        raise (Json.DecodeError "missing id")
-  in
-  let context_id =
-    match List.assoc_opt "contextId" fields with
-    | Some (`String x) ->
-        x
-    | Some _ ->
-        raise (Json.DecodeError "contextId is not a string")
-    | None ->
-        raise (Json.DecodeError "missing contextId")
-  in
-  let status =
-    match List.assoc_opt "status" fields with
+let get_task_params_to_json (params : Types.get_task_request) =
+  `Assoc
+    ([ ("id", `String params.id) ]
+    @ (match params.tenant with
+      | Some value ->
+          [ ("tenant", `String value) ]
+      | None ->
+          [])
+    @
+    match params.history_length with
     | Some value ->
-        Json.task_status_of_json value
+        [ ("historyLength", `Int value) ]
     | None ->
-        raise (Json.DecodeError "missing status")
+        [])
+
+let list_tasks_params_to_json (params : Types.list_tasks_request) =
+  let fields0 = [] in
+  let fields1 =
+    match params.tenant with
+    | Some value ->
+        ("tenant", `String value) :: fields0
+    | None ->
+        fields0
   in
-  let artifacts =
-    match List.assoc_opt "artifacts" fields with
-    | Some (`List x) ->
-        List.map Json.artifact_of_json x
+  let fields2 =
+    match params.context_id with
+    | Some value ->
+        ("contextId", `String value) :: fields1
+    | None ->
+        fields1
+  in
+  let fields3 =
+    match params.status with
+    | Some value ->
+        ("status", Json.task_state_to_json value) :: fields2
+    | None ->
+        fields2
+  in
+  let fields4 =
+    match params.page_size with
+    | Some value ->
+        ("pageSize", `Int value) :: fields3
+    | None ->
+        fields3
+  in
+  let fields5 =
+    match params.page_token with
+    | Some value ->
+        ("pageToken", `String value) :: fields4
+    | None ->
+        fields4
+  in
+  let fields6 =
+    match params.history_length with
+    | Some value ->
+        ("historyLength", `Int value) :: fields5
+    | None ->
+        fields5
+  in
+  let fields7 =
+    match params.status_timestamp_after with
+    | Some value ->
+        ("statusTimestampAfter", `String (Ptime.to_rfc3339 value)) :: fields6
+    | None ->
+        fields6
+  in
+  let fields8 =
+    match params.include_artifacts with
+    | Some value ->
+        ("includeArtifacts", `Bool value) :: fields7
+    | None ->
+        fields7
+  in
+  `Assoc (List.rev fields8)
+
+let cancel_task_params_to_json (params : Types.cancel_task_request) =
+  `Assoc
+    ([ ("id", `String params.id) ]
+    @ (match params.tenant with
+      | Some value ->
+          [ ("tenant", `String value) ]
+      | None ->
+          [])
+    @
+    match params.metadata with
+    | Some value ->
+        [ ("metadata", `Assoc value) ]
+    | None ->
+        [])
+
+let get_task url id params =
+  let request =
+    build_rpc_request ~params:(get_task_params_to_json params) id GetTask
+  in
+  let body = Yojson.Safe.to_string (request_to_json request) in
+  let headers =
+    Cohttp.Header.init_with "Content-Type" "application/json" |> fun headers ->
+    Cohttp.Header.add headers protocol_version_header
+      protocol_version_header_value
+  in
+  Cohttp_lwt_unix.Client.post (Uri.of_string url) ~headers
+    ~body:(Cohttp_lwt.Body.of_string body)
+  >>= fun (response, response_body) ->
+  Cohttp_lwt.Body.to_string response_body >|= fun response_body ->
+  let status =
+    response |> Cohttp.Response.status |> Cohttp.Code.code_of_status
+  in
+  if status < 200 || status >= 300 then
+    raise (HttpError (status, response_body));
+  let response = Yojson.Safe.from_string response_body in
+  match response with
+  | `Assoc fields -> (
+      match List.assoc_opt "error" fields with
+      | Some error ->
+          raise (RpcError (rpc_error_of_json error))
+      | None -> (
+          match List.assoc_opt "result" fields with
+          | Some result ->
+              Json.task_of_json result
+          | None ->
+              failwith "Missing JSON-RPC result"))
+  | _ ->
+      failwith "Invalid JSON-RPC response"
+
+let cancel_task url request_id params =
+  let request =
+    build_rpc_request
+      ~params:(cancel_task_params_to_json params)
+      request_id CancelTask
+  in
+  let body = Yojson.Safe.to_string (request_to_json request) in
+  let headers =
+    Cohttp.Header.of_list
+      [
+        ("Content-Type", "application/json");
+        (protocol_version_header, protocol_version_header_value);
+      ]
+  in
+  Cohttp_lwt_unix.Client.post ~headers
+    ~body:(Cohttp_lwt.Body.of_string body)
+    (Uri.of_string url)
+  >>= fun (response, response_body) ->
+  Cohttp_lwt.Body.to_string response_body >>= fun response_body ->
+  let status_code =
+    Cohttp.Code.code_of_status (Cohttp.Response.status response)
+  in
+  let value =
+    try Yojson.Safe.from_string response_body with
+    | Yojson.Json_error message ->
+        raise (Json.DecodeError message)
+  in
+  let fields =
+    match value with
+    | `Assoc fields ->
+        fields
+    | _ ->
+        raise (Json.DecodeError "JSON-RPC response is not an object")
+  in
+  let version =
+    match List.assoc_opt "jsonrpc" fields with
+    | Some (`String version) ->
+        version
     | Some _ ->
-        raise (Json.DecodeError "artifacts is not an array")
+        raise (Json.DecodeError "JSON-RPC version is not a string")
     | None ->
-        []
+        raise (Json.DecodeError "missing JSON-RPC version")
   in
-  let history =
-    match List.assoc_opt "history" fields with
-    | Some (`List x) ->
-        List.map Json.message_of_json x
-    | Some _ ->
-        raise (Json.DecodeError "history is not an array")
-    | None ->
-        []
+  if version <> "2.0" then
+    raise (Json.DecodeError "unsupported JSON-RPC version");
+  let expected_id =
+    match request_id with
+    | StringId value ->
+        `String value
+    | IntId value ->
+        `Int value
   in
-  let metadata =
-    match List.assoc_opt "metadata" fields with
-    | Some (`Assoc value) ->
-        Some value
-    | Some _ ->
-        raise (Json.DecodeError "metadata is not an object")
-    | None ->
-        None
-  in
-  { Types.id; context_id; status; artifacts; history; metadata }
+  (match List.assoc_opt "id" fields with
+  | Some response_id when response_id = expected_id ->
+      ()
+  | Some _ ->
+      raise (Json.DecodeError "JSON-RPC response ID does not match request ID")
+  | None ->
+      raise (Json.DecodeError "missing JSON-RPC response ID"));
+  match (List.assoc_opt "result" fields, List.assoc_opt "error" fields) with
+  | Some result, None ->
+      if status_code < 200 || status_code >= 300 then
+        raise (HttpError (status_code, response_body));
+      Lwt.return (Json.task_of_json result)
+  | None, Some error ->
+      raise (RpcError (rpc_error_of_json error))
+  | Some _, Some _ ->
+      raise
+        (Json.DecodeError "JSON-RPC response contains both result and error")
+  | None, None ->
+      raise
+        (Json.DecodeError "JSON-RPC response contains neither result nor error")

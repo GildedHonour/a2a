@@ -604,3 +604,142 @@ let task_of_json json =
         None
   in
   { Types.id; context_id; status; artifacts; history; metadata }
+
+let list_tasks_response_of_json value =
+  let fields =
+    match value with
+    | `Assoc fields ->
+        fields
+    | _ ->
+        raise (DecodeError "ListTasks result is not an object")
+  in
+  let tasks =
+    match List.assoc_opt "tasks" fields with
+    | Some (`List tasks) ->
+        List.map task_of_json tasks
+    | _ ->
+        raise (DecodeError "invalid ListTasks tasks")
+  in
+  let next_page_token =
+    match List.assoc_opt "nextPageToken" fields with
+    | Some (`String value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid ListTasks nextPageToken")
+  in
+  let page_size =
+    match List.assoc_opt "pageSize" fields with
+    | Some (`Int value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid ListTasks pageSize")
+  in
+  let total_size =
+    match List.assoc_opt "totalSize" fields with
+    | Some (`Int value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid ListTasks totalSize")
+  in
+  { tasks; next_page_token; page_size; total_size }
+
+let task_status_update_event_of_json value =
+  let task_id =
+    match field "taskId" value with
+    | Some (`String value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid task status update taskId")
+  in
+  let context_id =
+    match field "contextId" value with
+    | Some (`String value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid task status update contextId")
+  in
+  let status =
+    match field "status" value with
+    | Some value ->
+        task_status_of_json value
+    | None ->
+        raise (DecodeError "missing task status update status")
+  in
+  let metadata =
+    match field "metadata" value with
+    | Some value ->
+        Some (metadata_of_json value)
+    | None ->
+        None
+  in
+  { task_id; context_id; status; metadata }
+
+let task_artifact_update_event_of_json value =
+  let task_id =
+    match field "taskId" value with
+    | Some (`String value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid artifact update taskId")
+  in
+  let context_id =
+    match field "contextId" value with
+    | Some (`String value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid artifact update contextId")
+  in
+  let artifact =
+    match field "artifact" value with
+    | Some value ->
+        artifact_of_json value
+    | None ->
+        raise (DecodeError "missing artifact update artifact")
+  in
+  let append =
+    match field "append" value with
+    | Some (`Bool value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid artifact update append")
+  in
+  let last_chunk =
+    match field "lastChunk" value with
+    | Some (`Bool value) ->
+        value
+    | _ ->
+        raise (DecodeError "invalid artifact update lastChunk")
+  in
+  let metadata =
+    match field "metadata" value with
+    | Some value ->
+        Some (metadata_of_json value)
+    | None ->
+        None
+  in
+  { task_id; context_id; artifact; append; last_chunk; metadata }
+
+let stream_response_of_json value =
+  let fields =
+    match value with
+    | `Assoc fields ->
+        fields
+    | _ ->
+        raise (DecodeError "stream response is not an object")
+  in
+  match
+    ( List.assoc_opt "task" fields,
+      List.assoc_opt "message" fields,
+      List.assoc_opt "statusUpdate" fields,
+      List.assoc_opt "artifactUpdate" fields )
+  with
+  | Some task, None, None, None ->
+      Types.Task (task_of_json task)
+  | None, Some message, None, None ->
+      Types.Message (message_of_json message)
+  | None, None, Some event, None ->
+      Types.StatusUpdate (task_status_update_event_of_json event)
+  | None, None, None, Some event ->
+      Types.ArtifactUpdate (task_artifact_update_event_of_json event)
+  | _ ->
+      raise (DecodeError "invalid stream response")

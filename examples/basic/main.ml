@@ -29,10 +29,21 @@ let () =
     ( A2a.Jsonrpc.send_rpc_message url (A2a.Jsonrpc.StringId "1") params
     >>= fun response ->
       match response with
-      | A2a.Types.TaskResponse task ->
-          Printf.printf "Task ID: %s\n" task.id;
-          Printf.printf "Context ID: %s\n" task.context_id;
-          Lwt.return_unit
       | A2a.Types.MessageResponse message ->
           Printf.printf "Message ID: %s\n" message.message_id;
+          Lwt.return_unit
+      | A2a.Types.TaskResponse task ->
+          let get_task_request : A2a.Types.get_task_request =
+            { tenant = None; id = task.id; history_length = None }
+          in
+          A2a.Jsonrpc.get_task url (A2a.Jsonrpc.StringId "2") get_task_request
+          >>= fun retrieved_task ->
+          Printf.printf "Retrieved task: %s\n" retrieved_task.id;
+          let cancel_task_request : A2a.Types.cancel_task_request =
+            { tenant = None; id = retrieved_task.id; metadata = None }
+          in
+          A2a.Jsonrpc.cancel_task url (A2a.Jsonrpc.StringId "3")
+            cancel_task_request
+          >>= fun canceled_task ->
+          Printf.printf "Canceled task: %s\n" canceled_task.id;
           Lwt.return_unit )
